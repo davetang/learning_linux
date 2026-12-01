@@ -7,6 +7,7 @@ Replace these placeholders with your own values:
 | `nas.lan`      | `192.168.1.50`   | NFS server hostname or IP        |
 | `/export/data` | `/volume1/data`  | Path the server exports          |
 | `/mnt/nas`     |                  | Local directory to mount it on   |
+| `192.168.1.60` |                  | This client's IP address         |
 
 ## 1. Install the NFS client
 
@@ -21,12 +22,68 @@ sudo apt install nfs-common
 showmount -e nas.lan
 ```
 
-`showmount` only works with NFSv3. An NFSv4-only server may time out or say
-`Program not registered`. If that happens, get the export path from the NAS
-admin page and go to step 3.
+Each line shows an export path and the clients allowed to mount it.
 
-The server must also allow your client's IP address. On a NAS, this is the
-NFS permission rule on the shared folder.
+`showmount` only works with NFSv3. An NFSv4-only server may time out or say
+`Program not registered`. If that happens, get the export path from
+`/etc/exports` on the server or from the NAS admin page.
+
+### Allow this client on the server
+
+The server only lets in the clients it lists for each export. Get this
+client's IP address (run on the client):
+
+```bash
+ip -br addr
+```
+
+Give the client a fixed address (see [static_ip.md](static_ip.md)).
+Otherwise the rule stops matching when DHCP gives it a new one.
+
+**Linux server (Debian/Ubuntu).** Run these on the server:
+
+```bash
+sudo cp /etc/exports /etc/exports.bak
+sudo vi /etc/exports
+```
+
+Each line is an export path followed by the clients that may mount it, each
+with its own options in brackets. Add the new client to the end of the line
+for the export, copying the options the other clients have. Here
+`192.168.1.20` is an existing client:
+
+```
+/export/data  192.168.1.20(rw,sync,no_subtree_check)  192.168.1.60(rw,sync,no_subtree_check)
+```
+
+Don't put a space between the address and `(`. With a space, the options
+apply to every host on the network and this client gets read-only defaults.
+
+`rw` allows writing (`ro` for read-only). To allow a whole network instead
+of one machine, use `192.168.1.0/24(rw,sync,no_subtree_check)`.
+
+Reload the exports and check them:
+
+```bash
+sudo exportfs -ra    # reread /etc/exports without restarting the NFS server
+sudo exportfs -v     # each export with its clients and options
+```
+
+If `sudo ufw status` says `active`, also open the NFS port to the client
+(TCP 2049, enough for NFSv4):
+
+```bash
+sudo ufw allow from 192.168.1.60 to any port nfs
+```
+
+**NAS.** On Synology, go to Control Panel > Shared Folder, select the
+folder, then Edit > NFS Permissions > Create. Enter the client's IP under
+Hostname or IP and set Privilege to Read/Write. Other NAS systems have the
+same setting on the NFS share's edit page (called hosts, networks or allowed
+clients).
+
+If `showmount` works with your server, run it again: the new IP should be in
+the list.
 
 ## 3. Mount it by hand to test
 
@@ -141,7 +198,7 @@ sudo systemctl daemon-reload
 
 | Problem | Likely fix |
 |---------|------------|
-| `access denied by server while mounting` | The server does not allow your client's IP, or the export path is wrong. Check the NAS NFS rule and the exact path (Synology paths start with `/volume1/`). |
+| `access denied by server while mounting` | The server does not allow your client's IP, or the export path is wrong. Add the client on the server (step 2) and check the exact path (Synology paths start with `/volume1/`). |
 | Can read but `Permission denied` when writing | NFS matches users by number (UID/GID), not name. Your `id -u` must match the owner on the server, or set user mapping/squash on the NAS. `root` on the client becomes `nobody` on the server by default. |
 | `Protocol not supported` | NFS version mismatch. Try `-o vers=3` or `-o vers=4.1`. |
 | Mount hangs | Usually a firewall. NFSv4 needs TCP port 2049; NFSv3 also needs 111. Test with `timeout 3 bash -c '</dev/tcp/nas.lan/2049' && echo open`. |
